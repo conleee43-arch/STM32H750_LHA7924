@@ -310,7 +310,7 @@ HAL_StatusTypeDef LHA7924_EnableRdyInterrupt(LHA7924_HandleTypeDef *hlha,
     LHA7924_GpioClockEnable(port);
     gpio.Pin  = pin;
     gpio.Mode = GPIO_MODE_IT_FALLING;
-    gpio.Pull = GPIO_PULLUP;   /* 开漏输出必须上拉: 板上有外部上拉时此项无害 */
+    gpio.Pull = GPIO_PULLUP;   /* 板上已有 R4 4.7k 外部上拉 (原理图核实), 此为冗余兜底 */
     HAL_GPIO_Init(port, &gpio);
     HAL_NVIC_SetPriority(LHA7924_ExtiIRQn(pin), 5U, 0U);
     HAL_NVIC_EnableIRQ(LHA7924_ExtiIRQn(pin));
