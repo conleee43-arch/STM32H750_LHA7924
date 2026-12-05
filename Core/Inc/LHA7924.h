@@ -9,6 +9,25 @@ extern "C" {
 #include <stdint.h>
 #include <stdbool.h>
 
+/* ============================================================================
+ * 驱动特性与调用约束（务必阅读）
+ * ----------------------------------------------------------------------------
+ * 1. 阻塞式实现：本驱动所有寄存器/转换读写函数（LHA7924_WriteReg16 /
+ *    LHA7924_ReadReg16 / LHA7924_ReadRaw / LHA7924_Init / LHA7924_SetConfig /
+ *    LHA7924_ReadSingleShotVoltage / LHA7924_ReadSingleShotVoltageIrq）内部
+ *    均调用 HAL_I2C_Mem_Write/Read，并可能用 HAL_Delay()/HAL_GetTick() 忙等待。
+ *    调用方会被阻塞，直到 I2C 传输完成或超时返回。
+ * 2. 非可重入：不要让两个任务或中断同时对同一个 LHA7924_HandleTypeDef 实例
+ *    调用上述函数——它们共享该句柄的状态字段（mux/pga/mode/dr）和内部静态
+ *    变量（如 s_rdy_done），并发调用会破坏这些状态或引发 I2C 总线冲突。
+ * 3. 禁止在中断服务程序（ISR）中调用任何阻塞式函数：HAL_Delay() 以及内部
+ *    依赖 HAL_GetTick() 的忙等待循环都依赖 SysTick 中断持续递增 tick 计数。
+ *    若在中断上下文中调用这些函数，SysTick 可能被阻塞或延迟触发，导致
+ *    tick 永不前进、循环永久不退出，程序会在中断里死锁。
+ *    在 ISR 中唯一允许调用的函数是 LHA7924_RdyNotifyFromISR()：它只做一次
+ *    标志位置位，不访问 I2C 总线、不调用 HAL_Delay，可安全用于中断上下文。
+ * ============================================================================ */
+
 /* ==================== I2C 从机地址 (7位地址) ==================== */
 #define LHA7924_ADDR_GND        0x48U   /* ADDR 接 GND 时的 7 位从机地址 (1001000) */
 
@@ -93,10 +112,31 @@ HAL_StatusTypeDef LHA7924_SetConfig(LHA7924_HandleTypeDef *hlha,
                                     LHA7924_DataRate_t dr);
 HAL_StatusTypeDef LHA7924_ReadRaw(LHA7924_HandleTypeDef *hlha, int32_t *raw_code);
 float             LHA7924_ConvertToVoltage(const LHA7924_HandleTypeDef *hlha, int32_t raw_code);
+/* 按数据速率(dr)查表返回"足够完成一次转换"的最小超时时间 (ms)，已包含
+ * 转换基准耗时的安全余量（基准 x1.5 后再加 5ms 的 I2C 固定开销）。
+ * timeout_ms 参数若小于本函数的返回值会被内部自动抬高，详见下方两个
+ * ReadSingleShotVoltage* 函数的说明；外部也可直接调用它来决定自己的等待策略。 */
+uint32_t LHA7924_GetConversionTimeoutMs(LHA7924_DataRate_t dr);
+
+/* [已弃用] 纯 OS 位轮询版单次采样。原问题（超时与 dr 脱钩、超时后数据归属
+ * 不可靠）中的"超时与 dr 脱钩"已通过内部自动按 dr 抬高超时下限修复：传入
+ * 的 timeout_ms 会与 LHA7924_GetConversionTimeoutMs(dr) 取较大值生效，不会
+ * 再小于该数据速率下的最小安全等待时间。但"超时后数据归属不可靠"（句柄
+ * mux/mode 已提前更新、器件可能仍在转换）仍未解决，故继续标记弃用。新代码
+ * 请使用下方的 LHA7924_ReadSingleShotVoltageIrq。保留本函数仅为兼容旧调用
+ * 点，计划在后续版本中移除。 */
+#if defined(__GNUC__) || defined(__clang__) || (defined(__ARMCC_VERSION) && __ARMCC_VERSION >= 6010050)
+HAL_StatusTypeDef LHA7924_ReadSingleShotVoltage(LHA7924_HandleTypeDef *hlha,
+                                              LHA7924_Mux_t mux,
+                                              float *voltage_v,
+                                              uint32_t timeout_ms)
+    __attribute__((deprecated("改用 LHA7924_ReadSingleShotVoltageIrq")));
+#else
 HAL_StatusTypeDef LHA7924_ReadSingleShotVoltage(LHA7924_HandleTypeDef *hlha,
                                               LHA7924_Mux_t mux,
                                               float *voltage_v,
                                               uint32_t timeout_ms);
+#endif
 /* 使能 ALERT/RDY 转换完成中断: 写阈值寄存器切 RDY 模式 (与比较器报警功能互斥),
  * 并把 port/pin 配置为下降沿 EXTI 输入 (内部上拉兜底, 板上有外部上拉更好)。
  * 调用方还需提供 EXTI 中断处理: 见 LHA7924_RdyNotifyFromISR 说明。 */
@@ -110,7 +150,9 @@ HAL_StatusTypeDef LHA7924_EnableRdyInterrupt(LHA7924_HandleTypeDef *hlha,
  *   void EXTI15_10_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(LHA7924_RDY_GPIO_PIN); } */
 void              LHA7924_RdyNotifyFromISR(void);
 /* 单次采样 (RDY 中断版): 启动转换后以 __WFI 睡眠等待下降沿, 唤醒后读结果。
- * 需先调用 LHA7924_EnableRdyInterrupt。 */
+ * 需先调用 LHA7924_EnableRdyInterrupt。timeout_ms 同样会与
+ * LHA7924_GetConversionTimeoutMs(hlha->dr) 取较大值生效——中断只是改变了
+ * "如何判断转换完成"，不会自动让超时判据跟着数据速率走，仍需显式抬高。 */
 HAL_StatusTypeDef LHA7924_ReadSingleShotVoltageIrq(LHA7924_HandleTypeDef *hlha,
                                                    LHA7924_Mux_t mux,
                                                    float *voltage_v,

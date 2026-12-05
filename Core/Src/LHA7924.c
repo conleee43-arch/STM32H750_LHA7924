@@ -47,6 +47,98 @@ static uint16_t LHA7924_BuildConfig(LHA7924_Mux_t mux,
     return cfg;
 }
 
+/* ======== 参数范围校验：避免掩码环绕导致静默配置错通道/模式/量程 ======== */
+static HAL_StatusTypeDef LHA7924_ValidateMux(LHA7924_Mux_t mux)
+{
+    switch (mux) {
+        case LHA7924_MUX_AIN0_AIN1:
+        case LHA7924_MUX_AIN0_AIN3:
+        case LHA7924_MUX_AIN1_AIN3:
+        case LHA7924_MUX_AIN2_AIN3:
+        case LHA7924_MUX_AIN0_GND:
+        case LHA7924_MUX_AIN1_GND:
+        case LHA7924_MUX_AIN2_GND:
+        case LHA7924_MUX_AIN3_GND:
+            return HAL_OK;
+        default:
+            return HAL_ERROR;
+    }
+}
+
+static HAL_StatusTypeDef LHA7924_ValidatePga(LHA7924_Pga_t pga)
+{
+    switch (pga) {
+        case LHA7924_PGA_6_144V:
+        case LHA7924_PGA_4_096V:
+        case LHA7924_PGA_2_048V:
+        case LHA7924_PGA_1_024V:
+        case LHA7924_PGA_0_512V:
+        case LHA7924_PGA_0_256V:
+            return HAL_OK;
+        default:
+            return HAL_ERROR;
+    }
+}
+
+static HAL_StatusTypeDef LHA7924_ValidateMode(LHA7924_Mode_t mode)
+{
+    switch (mode) {
+        case LHA7924_MODE_CONTINUOUS:
+        case LHA7924_MODE_SINGLE:
+            return HAL_OK;
+        default:
+            return HAL_ERROR;
+    }
+}
+
+static HAL_StatusTypeDef LHA7924_ValidateDataRate(LHA7924_DataRate_t dr)
+{
+    switch (dr) {
+        case LHA7924_DR_5SPS:
+        case LHA7924_DR_10SPS:
+        case LHA7924_DR_20SPS:
+        case LHA7924_DR_50SPS:
+        case LHA7924_DR_100SPS:
+        case LHA7924_DR_250SPS:
+        case LHA7924_DR_500SPS:
+        case LHA7924_DR_1000SPS:
+            return HAL_OK;
+        default:
+            return HAL_ERROR;
+    }
+}
+
+/**
+ * @brief  按数据速率(dr)返回一次转换足够安全的最小超时时间 (ms)
+ * @note   基准值取自每个数据速率对应的理论单次转换周期 (1000/SPS，向上取整)，
+ *         再乘 1.5 倍余量并加 5ms 的 I2C 事务固定开销，兼顾器件/总线抖动。
+ *         越界 dr 走最保守档位 (5SPS 对应的基准)，不会返回过小的值。
+ */
+uint32_t LHA7924_GetConversionTimeoutMs(LHA7924_DataRate_t dr)
+{
+    /* 下标与 LHA7924_DataRate_t 枚举值一一对应: 5/10/20/50/100/250/500/1000 SPS */
+    static const uint32_t kBaseConversionMs[] = {
+        200U, /* 5SPS   -> 1000/5   = 200ms */
+        100U, /* 10SPS  -> 1000/10  = 100ms */
+        50U,  /* 20SPS  -> 1000/20  = 50ms  */
+        20U,  /* 50SPS  -> 1000/50  = 20ms  */
+        10U,  /* 100SPS -> 1000/100 = 10ms  */
+        4U,   /* 250SPS -> 1000/250 = 4ms   */
+        2U,   /* 500SPS -> 1000/500 = 2ms   */
+        1U    /* 1000SPS-> 1000/1000= 1ms   */
+    };
+    uint32_t idx = (uint32_t)dr;
+    uint32_t base_ms;
+
+    if (idx < (uint32_t)(sizeof(kBaseConversionMs) / sizeof(kBaseConversionMs[0]))) {
+        base_ms = kBaseConversionMs[idx];
+    } else {
+        base_ms = kBaseConversionMs[0]; /* 越界时按最慢速率估算，保守不会超时过早 */
+    }
+    /* 基准 x1.5 (整数运算: *3/2) + 5ms I2C 固定开销余量 */
+    return (base_ms * 3U) / 2U + 5U;
+}
+
 /**
  * @brief  向 16 位寄存器写入数据 (MSB 在前)
  */
@@ -142,6 +234,16 @@ HAL_StatusTypeDef LHA7924_SetConfig(LHA7924_HandleTypeDef *hlha,
         return HAL_ERROR;
     }
 
+    /* 入口范围校验：拒绝非法枚举值，避免 BuildConfig 内部的位掩码把越界值
+     * 静默环绕成另一个合法值（例如 mux=8 -> 0、mode=2 -> 0、pga=6/7 落到
+     * 查表兜底的 2.048V 档）。 */
+    if (LHA7924_ValidateMux(mux) != HAL_OK ||
+        LHA7924_ValidatePga(pga) != HAL_OK ||
+        LHA7924_ValidateMode(mode) != HAL_OK ||
+        LHA7924_ValidateDataRate(dr) != HAL_OK) {
+        return HAL_ERROR;
+    }
+
     cfg = LHA7924_BuildConfig(mux, pga, mode, dr, false, hlha->rdy_enabled);
     status = LHA7924_WriteReg16(hlha, LHA7924_REG_CONFIG, cfg);
     if (status == HAL_OK) {
@@ -201,6 +303,8 @@ float LHA7924_ConvertToVoltage(const LHA7924_HandleTypeDef *hlha, int32_t raw_co
 /**
  * @brief  阻塞式单次采样并直接返回电压值 (单位: V)
  */
+/* [已弃用] 见 LHA7924.h 中的声明注释：超时与 dr 脱钩、且超时后数据归属不
+ * 可靠，请迁移到 LHA7924_ReadSingleShotVoltageIrq。保留仅为兼容旧调用点。 */
 HAL_StatusTypeDef LHA7924_ReadSingleShotVoltage(LHA7924_HandleTypeDef *hlha,
                                               LHA7924_Mux_t mux,
                                               float *voltage_v,
@@ -208,11 +312,21 @@ HAL_StatusTypeDef LHA7924_ReadSingleShotVoltage(LHA7924_HandleTypeDef *hlha,
 {
     HAL_StatusTypeDef status;
     uint32_t tick_start;
+    uint32_t min_timeout_ms;
     uint16_t cfg = 0U;
     int32_t raw = 0;
 
     if (hlha == NULL || voltage_v == NULL) {
         return HAL_ERROR;
+    }
+    if (LHA7924_ValidateMux(mux) != HAL_OK) {
+        return HAL_ERROR;
+    }
+
+    /* 按当前 dr 抬高超时下限，不再允许外部传入一个比转换周期还短的超时值 */
+    min_timeout_ms = LHA7924_GetConversionTimeoutMs(hlha->dr);
+    if (timeout_ms < min_timeout_ms) {
+        timeout_ms = min_timeout_ms;
     }
 
     cfg = LHA7924_BuildConfig(mux, hlha->pga, LHA7924_MODE_SINGLE, hlha->dr, true, hlha->rdy_enabled);
@@ -337,6 +451,17 @@ HAL_StatusTypeDef LHA7924_ReadSingleShotVoltageIrq(LHA7924_HandleTypeDef *hlha,
 
     if (hlha == NULL || voltage_v == NULL || !hlha->rdy_enabled) {
         return HAL_ERROR;
+    }
+    if (LHA7924_ValidateMux(mux) != HAL_OK) {
+        return HAL_ERROR;
+    }
+
+    /* 中断只改变"如何判断转换完成"，超时判据仍需按 dr 抬高下限 */
+    {
+        uint32_t min_timeout_ms = LHA7924_GetConversionTimeoutMs(hlha->dr);
+        if (timeout_ms < min_timeout_ms) {
+            timeout_ms = min_timeout_ms;
+        }
     }
 
     cfg = LHA7924_BuildConfig(mux, hlha->pga, LHA7924_MODE_SINGLE, hlha->dr,

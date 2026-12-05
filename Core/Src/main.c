@@ -118,10 +118,13 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* timeout_ms 不再手写固定的 100U：函数内部会按 hlha7924.dr 当前的数据速率
+     * 自动把超时下限抬高到 LHA7924_GetConversionTimeoutMs(dr)，这里传入的值
+     * 只作为"至少等这么久"的下限参考，可随意改小而不会引入与 dr 脱钩的风险。 */
     HAL_StatusTypeDef status = LHA7924_ReadSingleShotVoltageIrq(&hlha7924,
                                                            LHA7924_MUX_AIN0_AIN1,
                                                            &ain0_voltage_v,
-                                                           100U);
+                                                           LHA7924_GetConversionTimeoutMs(hlha7924.dr));
     if (status == HAL_OK)
     {
       /* MicroLIB 的 printf 不支持 %f，换算为整数微伏后按 mV 输出 */
