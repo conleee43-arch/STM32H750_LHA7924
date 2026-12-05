@@ -1,0 +1,10 @@
+{
+  "last_observe": {
+    "type": "serial_monitor",
+    "port": "COM7",
+    "baudrate": 115200,
+    "lines": 0,
+    "duration_sec": 5.1,
+    "timestamp": "2026-12-05T16:01:45+08:00"
+  }
+}

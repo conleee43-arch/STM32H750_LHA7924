@@ -1,0 +1,20 @@
+{
+  "last_debug": {
+    "provider": "jlink",
+    "action": "go",
+    "device": "STM32H750VB",
+    "interface": "SWD",
+    "speed": "4000",
+    "serial_no": "",
+    "timestamp": "2026-12-05T16:27:30+08:00"
+  },
+  "last_flash": {
+    "provider": "jlink",
+    "action": "flash",
+    "device": "STM32H750VB",
+    "interface": "SWD",
+    "speed": "4000",
+    "serial_no": "",
+    "timestamp": "2026-12-05T16:15:41+08:00"
+  }
+}
