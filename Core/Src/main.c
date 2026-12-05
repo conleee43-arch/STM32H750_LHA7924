@@ -97,9 +97,11 @@ int main(void)
   MX_USART2_UART_Init();
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
-  if (LHA7924_Init(&hlha7924, &hi2c1, LHA7924_ADDR_GND) == HAL_OK)
+  if (LHA7924_Init(&hlha7924, &hi2c1, LHA7924_ADDR_GND) == HAL_OK &&
+      LHA7924_EnableRdyInterrupt(&hlha7924, LHA7924_RDY_GPIO_PORT,
+                                 LHA7924_RDY_GPIO_PIN) == HAL_OK)
   {
-    printf("\r\n[LHA7924] init ok (addr=0x%02X)\r\n", LHA7924_ADDR_GND);
+    printf("\r\n[LHA7924] init ok (addr=0x%02X, RDY irq on)\r\n", LHA7924_ADDR_GND);
   }
   else
   {
@@ -116,7 +118,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    HAL_StatusTypeDef status = LHA7924_ReadSingleShotVoltage(&hlha7924,
+    HAL_StatusTypeDef status = LHA7924_ReadSingleShotVoltageIrq(&hlha7924,
                                                            LHA7924_MUX_AIN0_AIN1,
                                                            &ain0_voltage_v,
                                                            100U);
@@ -202,6 +204,20 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+/* ALERT/RDY 转换完成中断: RDY 接 PB10, EXTI 线 10 与线 11~15 共用此 Handler */
+void EXTI15_10_IRQHandler(void)
+{
+  HAL_GPIO_EXTI_IRQHandler(LHA7924_RDY_GPIO_PIN);
+}
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  if (GPIO_Pin == LHA7924_RDY_GPIO_PIN)
+  {
+    LHA7924_RdyNotifyFromISR();
+  }
+}
+
 /**
   * @brief  将 C 库 printf 重定向到 USART2 (PA2=TX, 115200-8-N-1)
   * @note   Keil MicroLIB 下 printf 不支持 %f，电压使用整数毫伏格式输出
