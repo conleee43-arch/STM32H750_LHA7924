@@ -1,0 +1,33 @@
+# STM32CubeMX local cache
+.mxproject
+
+# Keil MDK-ARM build output & generated directories
+MDK-ARM/H750_LHA7924/
+MDK-ARM/DebugConfig/
+MDK-ARM/RTE/
+
+# Keil MDK-ARM user/debugger state & logs
+MDK-ARM/*.uvguix.*
+MDK-ARM/build_cli.log
+MDK-ARM/EventRecorderStub.scvd
+MDK-ARM/JLinkLog.txt
+MDK-ARM/JLinkSettings.ini
+
+# Generic build artifacts & temporary files
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.map
+*.lst
+*.htm
+*.dep
+*.lnp
+*.sct
+*.iex
+*.uvguix.*
+*.log
+*.bak
+*.tmp
